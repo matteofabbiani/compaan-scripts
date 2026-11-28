@@ -256,6 +256,9 @@ const loadLibrary = (function () {
             abrEwmaDefaultEstimate: lineMbps ? Math.round(lineMbps * 1e6) : 5000000,
             // Step up when the speed is 1.25x the next quality's bitrate (default 1.43x)
             abrBandWidthUpFactor: 0.8,
+            // Keep everything already downloaded when the video loops (hls.js 1.7 otherwise
+            // flushes and re-downloads it on every loop after a quality step-up: ~20 MB per loop)
+            loopBackBufferFlush: false,
             // The start quality is set once the qualities are known (below)
             autoStartLoad: false
           });

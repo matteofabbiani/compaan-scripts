@@ -492,6 +492,22 @@ const loadLibrary = (function () {
   function initContentRevealScroll() {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    // Reveal when the group scrolls into view, or right away when keyboard focus
+    // lands inside it, so nobody tabs onto content that is still invisible.
+    function revealOnEnterOrFocus(groupEl, start, reveal) {
+      let done = false;
+      let trigger;
+      const run = () => {
+        if (done) return;
+        done = true;
+        if (trigger) trigger.kill();
+        groupEl.removeEventListener('focusin', run);
+        reveal();
+      };
+      trigger = ScrollTrigger.create({ trigger: groupEl, start, once: true, onEnter: run });
+      groupEl.addEventListener('focusin', run);
+    }
+
     const ctx = gsap.context(() => {
       document.querySelectorAll('[data-reveal-group="true"]').forEach(groupEl => {
         // Config from attributes or defaults (group-level)
@@ -503,11 +519,7 @@ const loadLibrary = (function () {
 
         // Reduced motion: show immediately
         if (prefersReduced) {
-          gsap.set(groupEl, {
-            clearProps: 'all',
-            opacity: 1,
-            visibility: 'visible'
-          });
+          gsap.set(groupEl, { clearProps: 'all', opacity: 1 });
           return;
         }
 
@@ -515,20 +527,13 @@ const loadLibrary = (function () {
         const directChildren = Array.from(groupEl.children).filter(el => el.nodeType ===
           1);
         if (!directChildren.length) {
-          gsap.set(groupEl, { opacity: 0, visibility: 'hidden' });
-          ScrollTrigger.create({
-            trigger: groupEl,
-            start: triggerStart,
-            once: true,
-            onEnter: () => gsap.to(groupEl, {
-              opacity: 1,
-              visibility: 'visible',
-              duration: animDuration,
-              ease: animEase,
-              onComplete: () => gsap.set(
-                groupEl, { clearProps: 'opacity,visibility' })
-            })
-          });
+          gsap.set(groupEl, { opacity: 0 });
+          revealOnEnterOrFocus(groupEl, triggerStart, () => gsap.to(groupEl, {
+            opacity: 1,
+            duration: animDuration,
+            ease: animEase,
+            onComplete: () => gsap.set(groupEl, { clearProps: 'opacity' })
+          }));
           return;
         }
 
@@ -553,35 +558,28 @@ const loadLibrary = (function () {
           }
         });
 
-        // Initial hidden state (opacity, blur)
+        // Initial hidden state (opacity only, so screen readers still read the content)
         slots.forEach(slot => {
           if (slot.type === 'item') {
             gsap.set(slot.el, {
-              opacity: 0,
-              visibility: 'hidden'
+              opacity: 0
             });
           } else {
             if (slot.includeParent) {
               gsap.set(slot.parentEl, {
-                opacity: 0,
-                visibility: 'hidden'
+                opacity: 0
               });
             }
             Array.from(slot.nestedEl.children).forEach(target => {
               gsap.set(target, {
-                opacity: 0,
-                visibility: 'hidden'
+                opacity: 0
               });
             });
           }
         });
 
         // Reveal sequence
-        ScrollTrigger.create({
-          trigger: groupEl,
-          start: triggerStart,
-          once: true,
-          onEnter: () => {
+        revealOnEnterOrFocus(groupEl, triggerStart, () => {
             const tl = gsap.timeline();
 
             slots.forEach((slot, slotIndex) => {
@@ -590,21 +588,19 @@ const loadLibrary = (function () {
               if (slot.type === 'item') {
                 tl.to(slot.el, {
                   opacity: 1,
-                  visibility: 'visible',
                   duration: animDuration,
                   ease: animEase,
                   onComplete: () => gsap.set(slot
-                    .el, { clearProps: 'opacity,visibility' })
+                    .el, { clearProps: 'opacity' })
                 }, slotTime);
               } else {
                 if (slot.includeParent) {
                   tl.to(slot.parentEl, {
                     opacity: 1,
-                    visibility: 'visible',
                     duration: animDuration,
                     ease: animEase,
                     onComplete: () => gsap.set(slot
-                      .parentEl, { clearProps: 'opacity,visibility' }
+                      .parentEl, { clearProps: 'opacity' }
                     )
                   }, slotTime);
                 }
@@ -616,17 +612,15 @@ const loadLibrary = (function () {
                   nestedIndex) => {
                   tl.to(nestedChild, {
                     opacity: 1,
-                    visibility: 'visible',
                     duration: animDuration,
                     ease: animEase,
                     onComplete: () => gsap.set(
-                      nestedChild, { clearProps: 'opacity,visibility' }
+                      nestedChild, { clearProps: 'opacity' }
                     )
                   }, slotTime + nestedIndex * nestedStaggerSec);
                 });
               }
             });
-          }
         });
       });
     });
@@ -882,7 +876,12 @@ const loadLibrary = (function () {
         const useLoop = isMobile ? false : attributes.loop;
 
         // Initialize Swiper
-        const swiper = new Swiper(swiperElement.querySelector('.swiper'), {
+        const swiperContainer = swiperElement.querySelector('.swiper');
+        // Collection Lists render the wrapper as role="list": keep the slides listitems
+        // (Swiper's default role "group" breaks the list for screen readers)
+        const wrapperIsList = !!swiperContainer?.querySelector(':scope > [role="list"]');
+        const swiper = new Swiper(swiperContainer, {
+          a11y: wrapperIsList ? { slideRole: 'listitem' } : {},
           loop: useLoop,
           // Swiper's default 300ms: also the snap after a drag, where 750ms felt sluggish
           speed: 300,
@@ -1070,7 +1069,6 @@ const loadLibrary = (function () {
           gsap.set([bgWrapper, ctaContent, metaContent], {
             clearProps: 'all',
             opacity: 1,
-            visibility: 'visible',
             filter: 'blur(0px)'
           });
           return;
@@ -1090,7 +1088,6 @@ const loadLibrary = (function () {
         contentChildren.forEach(child => {
           gsap.set(child, {
             opacity: 0,
-            visibility: 'hidden',
             filter: 'blur(3px)'
           });
         });
@@ -1098,17 +1095,18 @@ const loadLibrary = (function () {
         if (metaContent) {
           gsap.set(metaContent, {
             opacity: 0,
-            visibility: 'hidden',
             filter: 'blur(3px)'
           });
         }
 
-        // Create animation timeline
-        ScrollTrigger.create({
-          trigger: card,
-          start: 'top 80%',
-          once: true,
-          onEnter: () => {
+        // Create animation timeline (also runs when keyboard focus lands in the card)
+        let revealed = false;
+        let trigger;
+        const reveal = () => {
+            if (revealed) return;
+            revealed = true;
+            if (trigger) trigger.kill();
+            card.removeEventListener('focusin', reveal);
             const tl = gsap.timeline();
 
             // Animate bg-wrapper with custom ease
@@ -1123,12 +1121,11 @@ const loadLibrary = (function () {
             contentChildren.forEach((child, index) => {
               tl.to(child, {
                 opacity: 1,
-                visibility: 'visible',
                 filter: 'blur(0px)',
                 duration: 1.5,
                 ease: 'power2.out',
                 onComplete: () => gsap.set(child, {
-                  clearProps: 'opacity,visibility,filter'
+                  clearProps: 'opacity,filter'
                 })
               }, 0.5 + (index * 0.2));
             });
@@ -1139,12 +1136,11 @@ const loadLibrary = (function () {
                 1.5;
               tl.to(metaContent, {
                 opacity: 1,
-                visibility: 'visible',
                 filter: 'blur(0px)',
                 duration: 1.5,
                 ease: 'power2.out',
                 onComplete: () => gsap.set(metaContent, {
-                  clearProps: 'opacity,visibility,filter'
+                  clearProps: 'opacity,filter'
                 })
               }, lastChildTime);
             }
@@ -1153,8 +1149,9 @@ const loadLibrary = (function () {
             tl.call(() => {
               gsap.set(bgWrapper, { clearProps: 'width,opacity' });
             });
-          }
-        });
+        };
+        trigger = ScrollTrigger.create({ trigger: card, start: 'top 80%', once: true, onEnter: reveal });
+        card.addEventListener('focusin', reveal);
       });
     });
 

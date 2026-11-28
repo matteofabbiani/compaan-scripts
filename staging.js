@@ -229,21 +229,29 @@ const loadLibrary = (function () {
         } else if (canUseHlsJs) {
           const hls = new window.Hls({
             maxBufferLength: 10,
-            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps, so the first
-            // seconds play at 720p rather than 240p; it adapts from there
-            abrEwmaDefaultEstimate: 5000000
+            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps; it adapts from there
+            abrEwmaDefaultEstimate: 5000000,
+            // The start quality is chosen once the qualities are known (below)
+            autoStartLoad: false
           });
           hls.attachMedia(video);
           hls.on(window.Hls.Events.MEDIA_ATTACHED, () => {
             hls.loadSource(src);
           });
           hls.on(window.Hls.Events.MANIFEST_PARSED, (event, data) => {
-            // Phones: at most 720p (1080p streams ~8 Mbit/s; a phone screen doesn't need it)
-            if (window.matchMedia('(max-width: 767px)').matches) {
-              let cap = -1;
-              data.levels.forEach((level, i) => { if (level.height <= 720 && (cap < 0 || level.height > data.levels[cap].height)) cap = i; });
-              if (cap >= 0) hls.autoLevelCapping = cap;
-            }
+            // Start quality: 720p when the browser reports a fast connection (Chrome on
+            // desktop and Android), else 480p so the video starts sooner. From the second
+            // 4-second piece on, hls.js picks the quality from the measured speed, up to
+            // 1080p on every device (phones crop the video a lot, so 1080p shows there).
+            const connection = navigator.connection;
+            const fast = !!connection && connection.effectiveType === '4g' && connection.downlink >= 8;
+            const startHeight = fast ? 720 : 480;
+            let start = -1;
+            data.levels.forEach((level, i) => {
+              if (level.height <= startHeight && (start < 0 || level.height > data.levels[start].height)) start = i;
+            });
+            if (start >= 0) hls.startLevel = start;
+            hls.startLoad();
             this.readyIfIdle(player, pendingPlay);
           });
           player._hls = hls;

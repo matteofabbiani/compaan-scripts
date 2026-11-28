@@ -24,7 +24,7 @@
 const loadLibrary = (function () {
   const urls = {
     Swiper: 'https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js',
-    Hls: 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js'
+    Hls: 'https://cdn.jsdelivr.net/npm/hls.js@1.6.11/dist/hls.min.js'
   };
   const pending = {};
   return function (name) {
@@ -235,7 +235,7 @@ const loadLibrary = (function () {
             // transferSize 0 = served from the browser cache: nothing measured
             if (entry && entry.transferSize > 0 && entry.encodedBodySize > 50000) {
               const time = entry.responseEnd - entry.responseStart;
-              // Under 20 ms for ~150 KB is too quick to time precisely, and means a fast line
+              // Under 20 ms for ~130 KB is too quick to time precisely, and means a fast line
               return time > 20 ? 2.5 * (entry.encodedBodySize * 8) / (time * 1000) : 50;
             }
             const connection = navigator.connection;
@@ -256,9 +256,6 @@ const loadLibrary = (function () {
             abrEwmaDefaultEstimate: lineMbps ? Math.round(lineMbps * 1e6) : 5000000,
             // Step up when the speed is 1.25x the next quality's bitrate (default 1.43x)
             abrBandWidthUpFactor: 0.8,
-            // Keep everything already downloaded when the video loops (hls.js 1.7 otherwise
-            // flushes and re-downloads it on every loop after a quality step-up: ~20 MB per loop)
-            loopBackBufferFlush: false,
             // The start quality is set once the qualities are known (below)
             autoStartLoad: false
           });

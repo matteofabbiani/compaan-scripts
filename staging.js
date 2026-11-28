@@ -820,7 +820,21 @@ const loadLibrary = (function () {
   const isDesktop = window.innerWidth >= 992;
 
   if (!swiperElements.length) return;
-  loadLibrary('Swiper').then(initSwipers, (error) => console.error(error));
+
+  // Load Swiper only when a slider comes within a screen and a half of the viewport:
+  // the sliders sit below the fold, so the library stays out of the first load
+  let requested = false;
+  const start = () => {
+    if (requested) return;
+    requested = true;
+    observer.disconnect();
+    loadLibrary('Swiper').then(initSwipers, (error) => console.error(error));
+  };
+  const observer = new IntersectionObserver(
+    (entries) => { if (entries.some((entry) => entry.isIntersecting)) start(); },
+    { rootMargin: '150% 0px' }
+  );
+  swiperElements.forEach((el) => observer.observe(el));
 
   function initSwipers() {
     swiperElements.forEach((swiperElement) => {

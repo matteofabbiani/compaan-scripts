@@ -227,23 +227,59 @@ const loadLibrary = (function () {
             this.readyIfIdle(player, pendingPlay);
           }, { once: true });
         } else if (canUseHlsJs) {
+          // Line speed in Mbps, estimated from the download of hls.js itself (Home prefetches it,
+          // so this works on every browser, iPhone included), else what Chrome reports; null = unknown.
+          // The hls.js download shares the line with the rest of the page, so it reads ~2.5x low.
+          const lineMbps = (() => {
+            const entry = performance.getEntriesByType('resource').find((e) => /hls(\.min)?\.js/.test(e.name));
+            // transferSize 0 = served from the browser cache: nothing measured
+            if (entry && entry.transferSize > 0 && entry.encodedBodySize > 50000) {
+              const time = entry.responseEnd - entry.responseStart;
+              // Under 20 ms for ~130 KB is too quick to time precisely, and means a fast line
+              return time > 20 ? 2.5 * (entry.encodedBodySize * 8) / (time * 1000) : 50;
+            }
+            const connection = navigator.connection;
+            return connection && connection.downlink ? connection.downlink : null;
+          })();
+          // Start at 720p on fast lines (or when unknown), at 480p under ~10 Mbps, where it starts
+          // noticeably sooner. After that hls.js picks the quality from the measured speed, up to
+          // 1080p on every device (phones crop the video a lot, so 1080p shows there).
+          const startHeight = lineMbps !== null && lineMbps < 10 ? 480 : 720;
           const hls = new window.Hls({
-            maxBufferLength: 10,
-            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps, so the first
-            // seconds play at 720p rather than 240p; it adapts from there
-            abrEwmaDefaultEstimate: 5000000
+            // Keep 20 s ahead, no more: by default hls.js fills up to 60 MB, i.e. the whole video
+            // in the first seconds. Over 8 s of buffer also lets it judge by average bitrate,
+            // which makes stepping up to 1080p easier.
+            maxBufferLength: 20,
+            maxMaxBufferLength: 20,
+            // First speed guess = our estimate, so hls.js agrees with the start quality and doesn't
+            // abort the first piece to re-fetch it lower (5 Mbps when unknown)
+            abrEwmaDefaultEstimate: lineMbps ? Math.round(lineMbps * 1e6) : 5000000,
+            // Step up when the speed is 1.25x the next quality's bitrate (default 1.43x)
+            abrBandWidthUpFactor: 0.8,
+            // The start quality is set once the qualities are known (below)
+            autoStartLoad: false
           });
           hls.attachMedia(video);
           hls.on(window.Hls.Events.MEDIA_ATTACHED, () => {
             hls.loadSource(src);
           });
           hls.on(window.Hls.Events.MANIFEST_PARSED, (event, data) => {
-            // Phones: at most 720p (1080p streams ~8 Mbit/s; a phone screen doesn't need it)
-            if (window.matchMedia('(max-width: 767px)').matches) {
-              let cap = -1;
-              data.levels.forEach((level, i) => { if (level.height <= 720 && (cap < 0 || level.height > data.levels[cap].height)) cap = i; });
-              if (cap >= 0) hls.autoLevelCapping = cap;
+            const levelAtMost = (height) => {
+              let found = -1;
+              data.levels.forEach((level, i) => {
+                if (level.height <= height && (found < 0 || level.height > data.levels[found].height)) found = i;
+              });
+              return found;
+            };
+            const start = levelAtMost(startHeight);
+            if (start >= 0) hls.startLevel = start;
+            // Never below 480p unless the line is really slow (a short wait beats a blurry video);
+            // on very slow lines hls.js may still go lower so the video keeps playing
+            const floor = levelAtMost(480);
+            if (floor >= 0 && (lineMbps === null || lineMbps >= 3)) {
+              hls.config.minAutoBitrate = data.levels[floor].maxBitrate || data.levels[floor].bitrate;
             }
+            hls.startLoad();
             this.readyIfIdle(player, pendingPlay);
           });
           player._hls = hls;
@@ -337,6 +373,21 @@ const loadLibrary = (function () {
         }, { threshold: 0.1 });
         io.observe(player);
         player._io = io;
+
+        // Hidden browser tab: pause the video and its downloading; resume when visible again
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) {
+            if (!video.paused && !video.ended) {
+              lastPauseBy = 'hidden';
+              video.pause();
+              if (player._hls) player._hls.pauseBuffering();
+            }
+          } else if (lastPauseBy === 'hidden') {
+            lastPauseBy = '';
+            if (player._hls) player._hls.resumeBuffering();
+            this.safePlay(video);
+          }
+        });
       }
 
       this.players.push({

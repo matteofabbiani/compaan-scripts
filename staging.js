@@ -238,18 +238,19 @@ const loadLibrary = (function () {
               return time > 20 ? (entry.encodedBodySize * 8) / (time * 1000) : 50;
             }
             const connection = navigator.connection;
-            return connection && connection.downlink ? connection.downlink : null;
+            return connection && connection.downlink ? connection.downlink / 2.5 : null;
           })();
           // 720p from the start on fast connections (or when unknown); 480p on slower ones,
-          // where it starts noticeably sooner. From the second 4-second piece on, hls.js picks
-          // the quality from the measured speed, up to 1080p on every device (phones crop the
-          // video a lot, so 1080p shows there).
-          const startHeight = measuredMbps !== null && measuredMbps < 8 ? 480 : 720;
+          // where it starts noticeably sooner. The hls.js download shares the line with the rest
+          // of the page, so the measurement reads ~2.5x low: under 4 means a line under ~10 Mbps.
+          // Chrome's reported downlink is the real line speed, so it gets the real threshold.
+          // From the second 4-second piece on, hls.js picks the quality from the measured speed,
+          // up to 1080p on every device (phones crop the video a lot, so 1080p shows there).
+          const startHeight = measuredMbps !== null && measuredMbps < 4 ? 480 : 720;
           const hls = new window.Hls({
             maxBufferLength: 10,
-            // First speed guess for the quality choice: the measured speed, else 5 Mbps
-            // (hls.js's default 0.5 Mbps would pick 240p)
-            abrEwmaDefaultEstimate: measuredMbps ? Math.round(measuredMbps * 1e6) : 5000000,
+            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps; it adapts from there
+            abrEwmaDefaultEstimate: 5000000,
             // The start quality is set once the qualities are known (below)
             autoStartLoad: false
           });

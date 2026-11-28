@@ -24,7 +24,7 @@
 const loadLibrary = (function () {
   const urls = {
     Swiper: 'https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js',
-    Hls: 'https://cdn.jsdelivr.net/npm/hls.js@1.6.11/dist/hls.min.js'
+    Hls: 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js'
   };
   const pending = {};
   return function (name) {
@@ -227,30 +227,35 @@ const loadLibrary = (function () {
             this.readyIfIdle(player, pendingPlay);
           }, { once: true });
         } else if (canUseHlsJs) {
-          // Connection speed: measured from the download of hls.js itself (Home prefetches it,
-          // so this works on every browser, iPhone included), else what Chrome reports.
-          const measuredMbps = (() => {
+          // Line speed in Mbps, estimated from the download of hls.js itself (Home prefetches it,
+          // so this works on every browser, iPhone included), else what Chrome reports; null = unknown.
+          // The hls.js download shares the line with the rest of the page, so it reads ~2.5x low.
+          const lineMbps = (() => {
             const entry = performance.getEntriesByType('resource').find((e) => /hls(\.min)?\.js/.test(e.name));
             // transferSize 0 = served from the browser cache: nothing measured
             if (entry && entry.transferSize > 0 && entry.encodedBodySize > 50000) {
               const time = entry.responseEnd - entry.responseStart;
-              // Under 20 ms for ~130 KB is too quick to time precisely, and means a fast line
-              return time > 20 ? (entry.encodedBodySize * 8) / (time * 1000) : 50;
+              // Under 20 ms for ~150 KB is too quick to time precisely, and means a fast line
+              return time > 20 ? 2.5 * (entry.encodedBodySize * 8) / (time * 1000) : 50;
             }
             const connection = navigator.connection;
-            return connection && connection.downlink ? connection.downlink / 2.5 : null;
+            return connection && connection.downlink ? connection.downlink : null;
           })();
-          // 720p from the start on fast connections (or when unknown); 480p on slower ones,
-          // where it starts noticeably sooner. The hls.js download shares the line with the rest
-          // of the page, so the measurement reads ~2.5x low: under 4 means a line under ~10 Mbps.
-          // Chrome's reported downlink is the real line speed, so it gets the real threshold.
-          // From the second 4-second piece on, hls.js picks the quality from the measured speed,
-          // up to 1080p on every device (phones crop the video a lot, so 1080p shows there).
-          const startHeight = measuredMbps !== null && measuredMbps < 4 ? 480 : 720;
+          // Start at 720p on fast lines (or when unknown), at 480p under ~10 Mbps, where it starts
+          // noticeably sooner. After that hls.js picks the quality from the measured speed, up to
+          // 1080p on every device (phones crop the video a lot, so 1080p shows there).
+          const startHeight = lineMbps !== null && lineMbps < 10 ? 480 : 720;
           const hls = new window.Hls({
-            maxBufferLength: 10,
-            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps; it adapts from there
-            abrEwmaDefaultEstimate: 5000000,
+            // Keep 20 s ahead, no more: by default hls.js fills up to 60 MB, i.e. the whole video
+            // in the first seconds. Over 8 s of buffer also lets it judge by average bitrate,
+            // which makes stepping up to 1080p easier.
+            maxBufferLength: 20,
+            maxMaxBufferLength: 20,
+            // First speed guess = our estimate, so hls.js agrees with the start quality and doesn't
+            // abort the first piece to re-fetch it lower (5 Mbps when unknown)
+            abrEwmaDefaultEstimate: lineMbps ? Math.round(lineMbps * 1e6) : 5000000,
+            // Step up when the speed is 1.25x the next quality's bitrate (default 1.43x)
+            abrBandWidthUpFactor: 0.8,
             // The start quality is set once the qualities are known (below)
             autoStartLoad: false
           });
@@ -259,11 +264,21 @@ const loadLibrary = (function () {
             hls.loadSource(src);
           });
           hls.on(window.Hls.Events.MANIFEST_PARSED, (event, data) => {
-            let start = -1;
-            data.levels.forEach((level, i) => {
-              if (level.height <= startHeight && (start < 0 || level.height > data.levels[start].height)) start = i;
-            });
+            const levelAtMost = (height) => {
+              let found = -1;
+              data.levels.forEach((level, i) => {
+                if (level.height <= height && (found < 0 || level.height > data.levels[found].height)) found = i;
+              });
+              return found;
+            };
+            const start = levelAtMost(startHeight);
             if (start >= 0) hls.startLevel = start;
+            // Never below 480p unless the line is really slow (a short wait beats a blurry video);
+            // on very slow lines hls.js may still go lower so the video keeps playing
+            const floor = levelAtMost(480);
+            if (floor >= 0 && (lineMbps === null || lineMbps >= 3)) {
+              hls.config.minAutoBitrate = data.levels[floor].maxBitrate || data.levels[floor].bitrate;
+            }
             hls.startLoad();
             this.readyIfIdle(player, pendingPlay);
           });
@@ -358,6 +373,21 @@ const loadLibrary = (function () {
         }, { threshold: 0.1 });
         io.observe(player);
         player._io = io;
+
+        // Hidden browser tab: pause the video and its downloading; resume when visible again
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) {
+            if (!video.paused && !video.ended) {
+              lastPauseBy = 'hidden';
+              video.pause();
+              if (player._hls) player._hls.pauseBuffering();
+            }
+          } else if (lastPauseBy === 'hidden') {
+            lastPauseBy = '';
+            if (player._hls) player._hls.resumeBuffering();
+            this.safePlay(video);
+          }
+        });
       }
 
       this.players.push({

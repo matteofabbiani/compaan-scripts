@@ -227,11 +227,30 @@ const loadLibrary = (function () {
             this.readyIfIdle(player, pendingPlay);
           }, { once: true });
         } else if (canUseHlsJs) {
+          // Connection speed: measured from the download of hls.js itself (Home prefetches it,
+          // so this works on every browser, iPhone included), else what Chrome reports.
+          const measuredMbps = (() => {
+            const entry = performance.getEntriesByType('resource').find((e) => /hls(\.min)?\.js/.test(e.name));
+            // transferSize 0 = served from the browser cache: nothing measured
+            if (entry && entry.transferSize > 0 && entry.encodedBodySize > 50000) {
+              const time = entry.responseEnd - entry.responseStart;
+              // Under 20 ms for ~130 KB is too quick to time precisely, and means a fast line
+              return time > 20 ? (entry.encodedBodySize * 8) / (time * 1000) : 50;
+            }
+            const connection = navigator.connection;
+            return connection && connection.downlink ? connection.downlink : null;
+          })();
+          // 720p from the start on fast connections (or when unknown); 480p on slower ones,
+          // where it starts noticeably sooner. From the second 4-second piece on, hls.js picks
+          // the quality from the measured speed, up to 1080p on every device (phones crop the
+          // video a lot, so 1080p shows there).
+          const startHeight = measuredMbps !== null && measuredMbps < 8 ? 480 : 720;
           const hls = new window.Hls({
             maxBufferLength: 10,
-            // Start from a 5 Mbps estimate instead of hls.js's 0.5 Mbps; it adapts from there
-            abrEwmaDefaultEstimate: 5000000,
-            // The start quality is chosen once the qualities are known (below)
+            // First speed guess for the quality choice: the measured speed, else 5 Mbps
+            // (hls.js's default 0.5 Mbps would pick 240p)
+            abrEwmaDefaultEstimate: measuredMbps ? Math.round(measuredMbps * 1e6) : 5000000,
+            // The start quality is set once the qualities are known (below)
             autoStartLoad: false
           });
           hls.attachMedia(video);
@@ -239,13 +258,6 @@ const loadLibrary = (function () {
             hls.loadSource(src);
           });
           hls.on(window.Hls.Events.MANIFEST_PARSED, (event, data) => {
-            // Start quality: 720p when the browser reports a fast connection (Chrome on
-            // desktop and Android), else 480p so the video starts sooner. From the second
-            // 4-second piece on, hls.js picks the quality from the measured speed, up to
-            // 1080p on every device (phones crop the video a lot, so 1080p shows there).
-            const connection = navigator.connection;
-            const fast = !!connection && connection.effectiveType === '4g' && connection.downlink >= 8;
-            const startHeight = fast ? 720 : 480;
             let start = -1;
             data.levels.forEach((level, i) => {
               if (level.height <= startHeight && (start < 0 || level.height > data.levels[start].height)) start = i;

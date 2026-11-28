@@ -876,7 +876,12 @@ const loadLibrary = (function () {
         const useLoop = isMobile ? false : attributes.loop;
 
         // Initialize Swiper
-        const swiper = new Swiper(swiperElement.querySelector('.swiper'), {
+        const swiperContainer = swiperElement.querySelector('.swiper');
+        // Collection Lists render the wrapper as role="list": keep the slides listitems
+        // (Swiper's default role "group" breaks the list for screen readers)
+        const wrapperIsList = !!swiperContainer?.querySelector(':scope > [role="list"]');
+        const swiper = new Swiper(swiperContainer, {
+          a11y: wrapperIsList ? { slideRole: 'listitem' } : {},
           loop: useLoop,
           // Swiper's default 300ms: also the snap after a drag, where 750ms felt sluggish
           speed: 300,
